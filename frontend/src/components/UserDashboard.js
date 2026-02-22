@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { 
-  MapPin, 
-  Clock, 
-  Car, 
-  Navigation, 
-  Zap, 
+
+import {
+  MapPin,
+  Clock,
+  Car,
+  Navigation,
+  Zap,
   Target,
   AlertCircle,
   CheckCircle,
@@ -24,30 +25,38 @@ import toast from 'react-hot-toast';
 import MapView from './MapView';
 import { useNavigate } from "react-router-dom";
 import LogoutButton from "./LogoutButton";
+// 🔧 Pricing configuration (can later come from backend)
+const BASE_RATE_PER_HOUR = 30;        // ₹30 per hour (normal)
+const PEAK_RATE_MULTIPLIER = 1.5;     // 50% extra during peak hours
+const CONGESTION_SURGE_FACTOR = 20;   // surge price when lot is crowded
 const userId = localStorage.getItem("user_id") || "guest_user";
 
 
-// 🔁 Reverse geocoding helper (Google Maps API)
-// 🔁 Reverse geocoding helper (OpenStreetMap - 100% Free)
+// ❌ DELETE THIS — IT WAS ILLEGAL
+// const [destination, setDestination] = useState(null);
+
+// ✔ Move Google Maps reverse geocode helper outside (allowed)
 async function getReadableAddress(lat, lng) {
   try {
     const response = await fetch(
       `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json`
     );
     const data = await response.json();
-
-    if (data && data.display_name) {
-      return data.display_name; // ✅ return human-readable address
-    } else {
-      return "Unknown location";
-    }
-  } catch (error) {
-    console.error("Error fetching address:", error);
+    if (data && data.display_name) return data.display_name;
+    return "Unknown location";
+  } catch {
     return "Unknown location";
   }
 }
 
+// ----------------------------------
+// ✔ COMPONENT MUST START HERE
+// ----------------------------------
+
+
 const UserDashboard = () => {
+  const { user } = useAuth();
+  const [parkingDuration, setParkingDuration] = useState(120);
   const [currentLocation, setCurrentLocation] = useState({
     name: "Detecting...",
     lat: 12.9716,
@@ -59,29 +68,91 @@ const UserDashboard = () => {
 // ✅ Distinguish between reload and normal back navigation
 // Detect page reload vs internal navigation
 // 🚫 Do NOT clear destination on reload anymore
+// 🔥 Improved Restore Logic
 useEffect(() => {
-  const navEntry = performance.getEntriesByType("navigation")[0];
-  const isReload = navEntry?.type === "reload";
-  const fromInternal = sessionStorage.getItem("from_internal_nav");
 
-  if (isReload && !fromInternal) {
-    console.log("🔁 Hard reload — clearing ONLY old reservation data...");
+  const comingBack = sessionStorage.getItem("return_from_reservation") === "yes";
 
-    localStorage.removeItem("dashboard_state");
-    localStorage.removeItem("reservations");
-    // ❌ DON'T TOUCH DESTINATION ANYMORE
-    // setDestination(null);
-  } else {
-    console.log("↩️ Internal navigation detected — keeping dashboard state.");
+  // Real page reload detection
+ // A real browser reload (F5, CTRL+R, tab refresh)
+const isRealReload = window.performance
+  ?.getEntriesByType("navigation")
+  ?.some((nav) => nav.type === "reload");
+
+// Treat as reload ONLY when not coming back from reservation
+const isReload = isRealReload && !comingBack;
+
+
+  const saved = localStorage.getItem("dashboard_state");
+
+  // -------------------------
+  // ✔ CASE 1: TRUE Browser Reload
+  // -------------------------
+  if (isReload) {
+    console.log("🔄 TRUE Page Reload → clearing only viewMode (NOT destination!)");
+
+    // ❗ DO NOT CLEAR destination or prediction on reload
+    setViewMode("grid");
+    localStorage.setItem("view_mode", "grid");
+    return;
   }
 
-  sessionStorage.removeItem("from_internal_nav");
+  // -------------------------
+  // ✔ CASE 2: Coming Back from Reservation
+  // -------------------------
+  if (comingBack && saved) {
+    try {
+      const state = JSON.parse(saved);
+      console.log("↩️ Returning from Reservation → Restoring dashboard");
+
+      restoringRef.current = true;
+
+      if (state.currentLocation) setCurrentLocation(state.currentLocation);
+      if (state.destination) setDestination(state.destination);
+      if (state.costPrediction) setCostPrediction(state.costPrediction);
+      if (state.viewMode) setViewMode(state.viewMode);
+
+      if (state.selectedLot?.lot_id) {
+        pendingRestoredSelectedLotRef.current = state.selectedLot.lot_id;
+        setSelectedLot(state.selectedLot);
+      }
+
+      sessionStorage.removeItem("return_from_reservation");
+      sessionStorage.removeItem("freeze_dashboard_save");
+      return;
+    } catch (e) {
+      console.error("Restore error:", e);
+    }
+  }
+
+  // -------------------------
+  // ✔ CASE 3: Normal load
+  // -------------------------
+  if (saved) {
+    try {
+      const state = JSON.parse(saved);
+      console.log("🔄 Normal Restore");
+
+      if (state.currentLocation) setCurrentLocation(state.currentLocation);
+      if (state.destination) setDestination(state.destination);
+      if (state.costPrediction) setCostPrediction(state.costPrediction);
+      if (state.selectedLot) setSelectedLot(state.selectedLot);
+      if (state.viewMode) setViewMode(state.viewMode);
+      if (state.hasActiveReservation) setHasActiveReservation(true);
+
+    } catch {}
+  }
+
 }, []);
 
 
 
+
+
+
+
 // Always reset the flag after check
-sessionStorage.removeItem("from_internal_nav");
+
 
 
 
@@ -103,9 +174,46 @@ sessionStorage.removeItem("from_internal_nav");
   const [connectionStatus, setConnectionStatus] = useState('connecting');
   const destinationInputRef = useRef(null);
   const navigate = useNavigate();
+  // Detect return-from-reservation navigation
 
 
-  const [viewMode, setViewMode] = useState('grid'); // 'grid' or 'map'
+
+
+  const [viewMode, setViewMode] = useState('grid'); 
+  // ⭐ Save dashboard UI state every time the user changes something
+  // --- place after `const navigate = useNavigate();`
+const restoringRef = useRef(false); // true while we are restoring snapshot
+const pendingRestoredSelectedLotRef = useRef(null); // holds restored selectedLot id until parkingLots load
+
+
+ useEffect(() => {
+  // ⛔ Do not save when navigating away (Reservation → Dashboard)
+ if (sessionStorage.getItem("freeze_dashboard_save") === "yes" || restoringRef.current) {
+  return;
+}
+
+
+  const snapshot = {
+    currentLocation,
+    destination,
+    costPrediction,
+    selectedLot,
+    viewMode,
+    hasActiveReservation,
+    timestamp: Date.now(),
+  };
+
+  localStorage.setItem("dashboard_state", JSON.stringify(snapshot));
+}, [
+  currentLocation,
+  destination,
+  costPrediction,
+  selectedLot,
+  viewMode,
+  hasActiveReservation
+]);
+
+// 'grid' or 'map'
   const [realTimeStats, setRealTimeStats] = useState({
     totalSlots: 0,
     occupiedSlots: 0,
@@ -116,41 +224,9 @@ sessionStorage.removeItem("from_internal_nav");
     lastUpdate: new Date()
   });
   // ✅ Restore saved dashboard state (after redirect or reload)
-useEffect(() => {
-  const savedState = localStorage.getItem("dashboard_state");
-  if (!savedState) return;
+// ✅ Restore saved dashboard state (after redirect or reload)
 
-  try {
-    const parsed = JSON.parse(savedState);
-    const stateAge = Date.now() - (parsed.timestamp || 0);
-    const isExpired = stateAge > 1000 * 60 * 30; // 30 minutes
 
-    if (parsed.hasActiveReservation && !isExpired && parsed.destination) {
-      console.log("✅ Restoring dashboard from localStorage...");
-      if (parsed.currentLocation) setCurrentLocation(parsed.currentLocation);
-      if (parsed.destination) setDestination(parsed.destination);
-      if (parsed.costPrediction) setCostPrediction(parsed.costPrediction);
-      if (parsed.selectedLot) setSelectedLot(parsed.selectedLot);
-      setHasActiveReservation(true);
-    } else {
-      console.log("🧹 Clearing old dashboard data (no active reservation)");
-      localStorage.removeItem("dashboard_state");
-      setHasActiveReservation(false);
-      setCostPrediction(null);
-      setSelectedLot(null);
-      setDestination(null);
-    }
-  } catch (err) {
-    console.error("⚠️ Failed to restore dashboard state:", err);
-    localStorage.removeItem("dashboard_state");
-  }
-
-  // 🧹 If no active reservation, always reset destination
-  //if (!localStorage.getItem("dashboard_state")) {
-    //setDestination(null);
-  //}
-
-}, []);
 
 
 
@@ -161,7 +237,9 @@ useEffect(() => {
   useEffect(() => {
     fetchParkingLots();
     fetchUserReservations();
-    connectWebSocket();
+    if (userId !== "guest_user") {
+  connectWebSocket();
+}
     
     // Set up periodic updates
     updateIntervalRef.current = setInterval(() => {
@@ -181,73 +259,82 @@ useEffect(() => {
     };
   }, [liveUpdates]);
 
-  useEffect(() => {
-    if (!window.google) {
-      const script = document.createElement('script');
-      script.src = `https://maps.googleapis.com/maps/api/js?key=${process.env.REACT_APP_GOOGLE_MAPS_API_KEY}&libraries=places`;
-      script.async = true;
-      script.onload = () => initAutocomplete();
-      document.body.appendChild(script);
-    } else {
-      initAutocomplete();
-    }
+ useEffect(() => {
+  if (!window.google || !destinationInputRef.current) return;
 
-    function initAutocomplete() {
-      if (!destinationInputRef.current) return;
-      const autocomplete = new window.google.maps.places.Autocomplete(destinationInputRef.current);
-      autocomplete.setFields(['geometry', 'formatted_address']);
-      autocomplete.addListener('place_changed', () => {
-        const place = autocomplete.getPlace();
-        if (place.geometry) {
-          const { lat, lng } = place.geometry.location;
-          setDestination({ lat: lat(), lng: lng() });
-          toast.success(`Destination set: ${place.formatted_address}`);
-        } else {
-          toast.error('No location details available');
-        }
-      });
-    }
-  }, []);
+  const autocomplete = new window.google.maps.places.Autocomplete(
+    destinationInputRef.current,
+    { fields: ["geometry", "formatted_address"] }
+  );
+
+  autocomplete.addListener("place_changed", () => {
+    const place = autocomplete.getPlace();
+    if (!place.geometry) return;
+
+    setDestination({
+      lat: place.geometry.location.lat(),
+      lng: place.geometry.location.lng(),
+      name: place.formatted_address
+    });
+  });
+}, []);
+
 
   const connectWebSocket = () => {
-    try {
-      const ws = new WebSocket('ws://localhost:8000/ws');
-      wsRef.current = ws;
+  if (!user || userId === "guest_user") {
+    console.log("⛔ Skipping WebSocket — guest user");
+    return;
+  }
 
-      ws.onopen = () => {
-        setConnectionStatus('connected');
-        toast.success('Connected to live updates');
-      };
+  if (wsRef.current) {
+    wsRef.current.close();
+  }
 
-      ws.onmessage = (event) => {
+  try {
+    const ws = new WebSocket("ws://localhost:8000/ws");
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      setConnectionStatus("connected");
+      console.log("🟢 WebSocket connected");
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        // FIX: Backend sends plain text → do not parse JSON unless it’s JSON
+        const raw = event.data;
+
+        let data;
         try {
-          const data = JSON.parse(event.data);
-          handleWebSocketMessage(data);
-        } catch (error) {
-          console.error('Error parsing WebSocket message:', error);
+          data = JSON.parse(raw);
+        } catch {
+          console.log("📩 Non-JSON WS message:", raw);
+          return;
         }
-      };
 
-      ws.onclose = () => {
-        setConnectionStatus('disconnected');
-        toast.error('Lost connection to live updates');
-        // Attempt to reconnect after 3 seconds
-        setTimeout(() => {
-          if (liveUpdates) {
-            connectWebSocket();
-          }
-        }, 3000);
-      };
+        handleWebSocketMessage(data);
+      } catch (err) {
+        console.error("WebSocket message error:", err);
+      }
+    };
 
-      ws.onerror = (error) => {
-        console.error('WebSocket error:', error);
-        setConnectionStatus('error');
-      };
-    } catch (error) {
-      console.error('Failed to connect WebSocket:', error);
-      setConnectionStatus('error');
-    }
-  };
+    ws.onclose = () => {
+      console.warn("🔴 WebSocket closed");
+      setConnectionStatus("disconnected");
+
+      setTimeout(() => {
+        if (liveUpdates) connectWebSocket();
+      }, 3000);
+    };
+
+    ws.onerror = (err) => {
+      console.error("⚠️ WebSocket error:", err);
+    };
+  } catch (err) {
+    console.error("❌ WebSocket connect failed:", err);
+  }
+};
+
 
   const handleWebSocketMessage = (data) => {
     switch (data.type) {
@@ -433,148 +520,197 @@ setSelectedLot((prev) => {
 };
 
 
-  const fetchParkingLots = async () => {
-    try {
-      const response = await fetch("http://localhost:8000/parking-lots");
-      const data = await response.json();
-   if (Array.isArray(data.lots)) {
-  setParkingLots(data.lots);
-  console.log("✅ Parking lots loaded:", data.lots);
-} else {
-  console.warn("⚠️ Invalid parking lot data format:", data);
-  setParkingLots([]); // fallback
-}
+const fetchParkingLots = async () => {
+  try {
+    const response = await fetch("http://localhost:8000/parking-lots");
+    const data = await response.json();
+    if (Array.isArray(data.lots)) {
+      setParkingLots(data.lots);
+      console.log("✅ Parking lots loaded:", data.lots);
 
-    } catch (error) {
-      console.error("❌ Failed to fetch parking lots:", error);
-    }
-  };
+      // If we are restoring and there was a pending restored selectedLot id, attach it to fresh object
+      if (restoringRef.current && pendingRestoredSelectedLotRef.current) {
+        const restoredId = pendingRestoredSelectedLotRef.current;
+        const matched = data.lots.find(l => l.lot_id === restoredId);
+        if (matched) {
+          setSelectedLot(matched);
+          console.log("↪️ Reattached restored selectedLot to fresh data:", matched.lot_id);
+        } else {
+          // no match — clear the previous selectedLot
+          setSelectedLot(null);
+          console.log("↪️ Restored selectedLot not found in latest data, cleared.");
+        }
 
-  const fetchUserReservations = async () => {
-    try {
-      const response = await fetch(`${API_BASE_URL}/reservations/user_001`);
-      const data = await response.json();
-      setReservations(Array.isArray(data) ? data : []);
-      const hasActive = Array.isArray(data) && data.some(r => r.status === "active");
-      setHasActiveReservation(!!hasActive);
-    } catch (error) {
-      console.error("Error fetching reservations:", error);
-      setReservations([]);
+        // done restoring
+        pendingRestoredSelectedLotRef.current = null;
+        restoringRef.current = false;
+      }
+    } else {
+      console.warn("⚠️ Invalid parking lot data format:", data);
+      setParkingLots([]); // fallback
+      // still clear restoring flag to avoid permanent block
+      restoringRef.current = false;
+      pendingRestoredSelectedLotRef.current = null;
     }
-  };
+  } catch (error) {
+    console.error("❌ Failed to fetch parking lots:", error);
+    // clear restoring flags so normal behavior resumes
+    restoringRef.current = false;
+    pendingRestoredSelectedLotRef.current = null;
+  }
+};
+
+
+const fetchUserReservations = async () => {
+  if (!userId || userId === "guest_user") {
+    console.log("⛔ Skipping reservation fetch for guest user");
+    setReservations([]);
+    setHasActiveReservation(false);
+    return;
+  }
+
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/reservations/user/${userId}`);
+    const data = await response.json();
+
+    setReservations(Array.isArray(data) ? data : []);
+    const hasActive = Array.isArray(data) && data.some(r => r.status === "active");
+    setHasActiveReservation(hasActive);
+  } catch (error) {
+    console.error("Error fetching reservations:", error);
+    setReservations([]);
+  }
+};
+
+const isPeakHour = () => {
+  const hour = new Date().getHours();
+  return (hour >= 9 && hour <= 11) || (hour >= 17 && hour <= 20); // morning & evening rush
+};
+
+const estimateRealisticCost = (lot, durationMinutes) => {
+  const hours = Math.ceil(durationMinutes / 60); // round up hours
+  const utilization = (lot.occupied_slots + lot.reserved_slots) / lot.total_slots;
+
+  let baseCost = BASE_RATE_PER_HOUR * hours;
+
+  // Peak hour pricing
+  if (isPeakHour()) {
+    baseCost *= PEAK_RATE_MULTIPLIER;
+  }
+
+  // Congestion-based surge
+  const congestionCharge = utilization * CONGESTION_SURGE_FACTOR;
+
+  return Math.round(baseCost + congestionCharge);
+};
+
+const estimateWaitingTime = (lot) => {
+  const utilization = (lot.occupied_slots + lot.reserved_slots) / lot.total_slots;
+  const freeSlots = lot.total_slots - (lot.occupied_slots + lot.reserved_slots);
+
+  if (freeSlots <= 1) return Math.round(10 + utilization * 10); // almost full
+  if (freeSlots <= 3) return Math.round(5 + utilization * 6);  // few slots left
+  return Math.round(1 + utilization * 4); // mostly free
+};
 
   const predictCost = async () => {
-    if (!currentLocation || !destination) {
-      toast.error("Please set both current location and destination before predicting.");
+  if (!currentLocation || !destination) {
+    toast.error("Please set both current location and destination before predicting.");
+    return;
+  }
+
+  setLoading(true);
+  try {
+    const requestData = {
+      user_id: "user_001",
+      current_location: currentLocation,
+      destination: destination,
+      arrival_time: new Date().toISOString(),
+      duration: parkingDuration,
+    };
+
+    const response = await fetch(`${API_BASE_URL}/predict-cost`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(requestData),
+    });
+
+    const data = await response.json();
+
+    if (response.ok && data?.optimal_lot) {
+      setCostPrediction(data);
+      setSelectedLot(parkingLots.find((l) => l.lot_id === data.optimal_lot) || null);
+
+      toast.success(`🎯 Best parking: ${
+        parkingLots.find((l) => l.lot_id === data.optimal_lot)?.name || "Found"
+      }`);
       return;
     }
 
-    setLoading(true);
-    try {
-      const requestData = {
-        user_id: "user_001",
-        current_location: currentLocation,
-        destination: destination,
-        arrival_time: new Date().toISOString(),
-        duration: 120,
+    console.warn("⚠️ Backend returned no suitable lot, using frontend fallback...");
+
+    if (parkingLots.length > 0) {
+      const R = 6371;
+      const toRad = (deg) => (deg * Math.PI) / 180;
+      const distance = (lat1, lon1, lat2, lon2) => {
+        const dLat = toRad(lat2 - lat1);
+        const dLon = toRad(lon2 - lon1);
+        const a =
+          Math.sin(dLat / 2) ** 2 +
+          Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
       };
 
-      const response = await fetch(`${API_BASE_URL}/predict-cost`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(requestData),
+      const scoredLots = parkingLots.map((lot) => {
+        const dist = distance(
+          destination.lat,
+          destination.lng,
+          lot.location.lat,
+          lot.location.lng
+        );
+        const utilization =
+          (lot.occupied_slots + lot.reserved_slots) / lot.total_slots;
+        const availabilityScore = 1 - utilization;
+        const distanceScore = Math.max(0, 1 - dist / 5);
+        const totalScore = 0.6 * availabilityScore + 0.4 * distanceScore;
+        return { ...lot, dist, totalScore };
       });
 
-      const data = await response.json();
+      const optimalLot = scoredLots
+        .filter((l) => l.dist < 6 && l.competitive_slots > 0)
+        .sort((a, b) => b.totalScore - a.totalScore)[0];
 
-      if (response.ok && data?.optimal_lot) {
-        setCostPrediction(data);
-        setSelectedLot(parkingLots.find((l) => l.lot_id === data.optimal_lot) || null);
+      if (optimalLot) {
+        const estimatedCost = estimateRealisticCost(optimalLot, parkingDuration);
+        const waitingTime = estimateWaitingTime(optimalLot);
 
-        toast.success(`🎯 Best parking: ${
-          parkingLots.find((l) => l.lot_id === data.optimal_lot)?.name || "Found"
-        }`);
-        return;
-      }
+        const utilization =
+          (optimalLot.occupied_slots + optimalLot.reserved_slots) / optimalLot.total_slots;
 
-      console.warn("⚠️ Backend returned no suitable lot, using frontend fallback...");
-
-      if (parkingLots.length > 0) {
-        const R = 6371;
-        const toRad = (deg) => (deg * Math.PI) / 180;
-        const distance = (lat1, lon1, lat2, lon2) => {
-          const dLat = toRad(lat2 - lat1);
-          const dLon = toRad(lon2 - lon1);
-          const a =
-            Math.sin(dLat / 2) ** 2 +
-            Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-          return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        const simulatedPrediction = {
+          recommendation: {
+            estimated_cost: estimatedCost,
+            success_probability: 1 - utilization,
+            waiting_time: waitingTime,
+          },
+          optimal_lot: optimalLot.lot_id,
         };
 
-        const scoredLots = parkingLots.map((lot) => {
-          const dist = distance(
-            destination.lat,
-            destination.lng,
-            lot.location.lat,
-            lot.location.lng
-          );
-          const utilization =
-            (lot.occupied_slots + lot.reserved_slots) / lot.total_slots;
-          const availabilityScore = 1 - utilization;
-          const distanceScore = Math.max(0, 1 - dist / 5);
-          const totalScore = 0.6 * availabilityScore + 0.4 * distanceScore;
-          return { ...lot, dist, totalScore };
-        });
+        setCostPrediction(simulatedPrediction);
+        setSelectedLot(optimalLot);
 
-        const optimalLot = scoredLots
-          .filter((l) => l.dist < 6 && l.competitive_slots > 0)
-          .sort((a, b) => b.totalScore - a.totalScore)[0];
-
-        if (optimalLot) {
-          const estimatedCost = 30 + optimalLot.dist * 4;
-          const waitingTime = Math.round(
-            Math.max(2, (optimalLot.utilization || 0.5) * 10)
-          );
-
-          const simulatedPrediction = {
-            recommendation: {
-              estimated_cost: estimatedCost,
-              success_probability: 1 - (optimalLot.utilization || 0.5),
-              waiting_time: waitingTime,
-            },
-            optimal_lot: optimalLot.lot_id,
-          };
-
-          setCostPrediction(simulatedPrediction);
-          setSelectedLot(optimalLot);
-          setIsDestinationLocked(true);
-          isDestinationLockedRef.current = true;
-
-          if (!isDestinationLockedRef.current) {
-            setDestination({
-              name: optimalLot.name,
-              lat: optimalLot.location.lat,
-              lng: optimalLot.location.lng,
-            });
-            console.log("📍 Destination auto-set to optimal lot");
-          } else {
-            console.log("🔒 Destination locked — not modifying user’s chosen destination");
-          }
-
-          toast.success(`✅ Closest available: ${optimalLot.name}`);
-        } else {
-          toast.error("🚫 No nearby lot available even in fallback check.");
-        }
+        toast.success(`✅ Closest available: ${optimalLot.name}`);
       } else {
-        toast.error("No parking lot data loaded. Please refresh.");
+        toast.error("🚫 No nearby lot available even in fallback check.");
       }
-    } catch (error) {
-      console.error("Error predicting cost:", error);
-      toast.error("⚠️ Prediction failed. Please try again.");
-    } finally {
-      setLoading(false);
     }
-  };
+  } catch (error) {
+    console.error("Error predicting cost:", error);
+    toast.error("⚠️ Prediction failed. Please try again.");
+  } finally {
+    setLoading(false);
+  }
+};
 
   // -----------------------
   // Reservation flow (first attempt -> optional manual second attempt -> fallback)
@@ -794,6 +930,8 @@ const finalizeReservation = (lotId, slotNumber, lot, reservation_id = null, isFi
   slot_id: slotNumber || getFirstFreeSlot(lot),
   cost: costPrediction?.recommendation?.estimated_cost || 0,
   status: "active",
+
+   parking_status: "RESERVED",
   qr_code: "QR-" + Math.floor(Math.random() * 999999),
   timestamp: Date.now(),
 };
@@ -874,10 +1012,15 @@ if (isFirstAttempt === false) {
 
 
   // ✅ Redirect after confirmation
-  setTimeout(() => {
-    sessionStorage.setItem("from_internal_nav", "true");
-    navigate(`/reservation/${resId}`);
-  }, 1500);
+ setTimeout(() => {
+  sessionStorage.setItem("freeze_dashboard_save", "yes");
+
+  // ⭐ ADD THIS LINE — critical for restoring destination/prediction
+  sessionStorage.setItem("return_from_reservation", "yes");
+
+  navigate(`/reservation/${resId}`);
+}, 1500);
+
 };
 
   // ✅ CRPark-inspired multi-factor scoring
@@ -1222,6 +1365,22 @@ if (isFirstAttempt === false) {
                 >
                   Clear Destination
                 </button>
+                 <div>
+    <label className="block text-sm font-medium text-gray-700 mb-2">
+      Expected Parking Duration (minutes)
+    </label>
+    <input
+      type="number"
+      min="30"
+      step="30"
+      value={parkingDuration}
+      onChange={(e) => setParkingDuration(Number(e.target.value))}
+      className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-blue-400 focus:outline-none"
+    />
+    <p className="text-xs text-gray-500 mt-1">
+      Cost is calculated based on duration, peak hours & congestion
+    </p>
+  </div>
 
                 <button onClick={predictCost} disabled={loading} className="w-full btn-primary flex items-center justify-center">
                   {loading ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Zap className="h-4 w-4 mr-2" />}
@@ -1347,36 +1506,56 @@ if (isFirstAttempt === false) {
                   {selectedLot.location.lat.toFixed(4)}, {selectedLot.location.lng.toFixed(4)}
                 </p>
 
-                <div className="grid grid-cols-10 gap-1 mb-4">
-                  {Array.from({ length: selectedLot.total_slots }, (_, i) => {
-                    let status = 'free';
-                    if (i < selectedLot.occupied_slots) status = 'occupied';
-                    else if (i < selectedLot.occupied_slots + selectedLot.reserved_slots) status = 'reserved';
+               <div className="grid grid-cols-10 gap-1 mb-4">
 
-                    return (
-                      <div
-                        key={i}
-                        onClick={() => {
-                          if (hasActiveReservation) {
-                            toast('You already have an active reservation.');
-                            return;
-                          }
-                          if (status === 'free') {
-                            makeReservation(selectedLot.lot_id, i + 1);
-                          } else {
-                            toast.error(`Slot ${i + 1} is ${status}`);
-                          }
-                        }}
-                        className={`parking-slot ${getSlotStatusColor(status)} ${
-                          status === 'free' ? 'cursor-pointer hover:scale-105 transition' : 'opacity-60 cursor-not-allowed'
-                        }`}
-                        title={`Slot ${i + 1} - ${status}`}
-                      >
-                        {getSlotStatusIcon(status)}
-                      </div>
-                    );
-                  })}
-                </div>
+  {(() => {
+    // 🆕 READ LAST ACTIVE RESERVATION
+    const lastRes = JSON.parse(localStorage.getItem("last_reservation") || "{}");
+    const reservedSlotId = lastRes.slot_id;
+
+    return Array.from({ length: selectedLot.total_slots }, (_, i) => {
+      let status = "free";
+
+      // Live backend state
+      if (i < selectedLot.occupied_slots) status = "occupied";
+      else if (i < selectedLot.occupied_slots + selectedLot.reserved_slots)
+        status = "reserved";
+
+      // 🆕 OVERRIDE WITH USER'S OWN RESERVED SLOT
+      if (reservedSlotId === i + 1) {
+        status = "reserved";
+      }
+
+      return (
+        <div
+          key={i}
+          onClick={() => {
+            if (hasActiveReservation) {
+              toast("You already have an active reservation.");
+              return;
+            }
+
+            if (status === "free") {
+              makeReservation(selectedLot.lot_id, i + 1);
+            } else {
+              toast.error(`Slot ${i + 1} is ${status}`);
+            }
+          }}
+          className={`parking-slot ${getSlotStatusColor(status)} ${
+            status === "free"
+              ? "cursor-pointer hover:scale-105 transition"
+              : "opacity-60 cursor-not-allowed"
+          }`}
+          title={`Slot ${i + 1} - ${status}`}
+        >
+          {getSlotStatusIcon(status)}
+        </div>
+      );
+    });
+  })()}
+
+</div>
+
 
                 <div className="grid grid-cols-3 gap-4 mb-4">
                   <div className="text-center">
@@ -1410,6 +1589,3 @@ if (isFirstAttempt === false) {
 };
 
 export default UserDashboard;
-
-
-

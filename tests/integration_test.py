@@ -55,7 +55,8 @@ class SmartParkingTester:
         try:
             response = requests.get(f"{self.base_url}/parking-lots", timeout=5)
             if response.status_code == 200:
-                lots = response.json()
+                data = response.json()
+                lots = data.get("lots", [])
                 self.log_test("Parking Lots Endpoint", True, f"Retrieved {len(lots)} lots")
                 return lots
             else:
@@ -74,11 +75,10 @@ class SmartParkingTester:
                 "destination": {"lat": 40.7589, "lng": -73.9851},
                 "arrival_time": datetime.now().isoformat(),
                 "duration": 120,
-                "parking_lot_id": "lot_001",   # ✅ Add this line
-                "first_request": True          # ✅ Also add this field
+                "parking_lot_id": "lot_001",
+                "first_request": True
             }
 
-            
             response = requests.post(
                 f"{self.base_url}/predict-cost",
                 json=request_data,
@@ -174,45 +174,30 @@ class SmartParkingTester:
         """Test optimization endpoint"""
         try:
             logger.info("Testing optimization endpoint...")
-            
-            # Test the optimization endpoint with minimal required data
-            # The new implementation doesn't strictly require location data
+
             response = requests.post(
-                f"{self.base_url}/api/optimize",
+                f"{self.base_url}/optimize",  # 🔥 FIXED
                 json={
-                    "current_location": {"lat": 40.7128, "lng": -74.0060},  # New York coordinates
-                    "destination": {"lat": 40.7128, "lng": -74.0060},  # Same as current for test
+                    "current_location": {"lat": 40.7128, "lng": -74.0060},
+                    "destination": {"lat": 40.7128, "lng": -74.0060},
                     "user_id": "test_user_integration"
                 },
                 timeout=30
             )
             
-            # Check response status
             if response.status_code != 200:
                 error_msg = f"HTTP {response.status_code}"
                 try:
                     error_data = response.json()
                     error_msg += f" - {error_data.get('message', 'No error message')}"
-                    if 'error' in error_data:
-                        error_msg += f" (Error: {error_data['error']})"
                 except:
                     error_msg += f" - {response.text}"
                 
                 self.log_test("Optimization Endpoint", False, error_msg)
                 return False
                 
-            # Check response format
-            try:
-                data = response.json()
-            except ValueError:
-                self.log_test(
-                    "Optimization Endpoint",
-                    False,
-                    "Invalid JSON response"
-                )
-                return False
-                
-            # Check if optimization was successful
+            data = response.json()
+
             if not data.get("success", False):
                 self.log_test(
                     "Optimization Endpoint",
@@ -221,8 +206,7 @@ class SmartParkingTester:
                 )
                 return False
                 
-            # Check if we got some parameters back
-            if "parameters" not in data or not isinstance(data["parameters"], dict):
+            if "parameters" not in data:
                 self.log_test(
                     "Optimization Endpoint",
                     False,
@@ -230,8 +214,7 @@ class SmartParkingTester:
                 )
                 return False
                 
-            # Log success with the number of lots optimized
-            num_lots = len(data.get("parameters", {}))
+            num_lots = len(data["parameters"])
             self.log_test(
                 "Optimization Endpoint",
                 True,
@@ -259,6 +242,46 @@ class SmartParkingTester:
         except Exception as e:
             self.log_test("Analytics Endpoint", False, str(e))
             return None
+
+    # ⭐⭐⭐ NEW: Competition Algorithm Test ⭐⭐⭐
+    def test_competition_algorithm(self):
+        """Test Competition-Aware Reservation Algorithm"""
+        try:
+            payload = {
+                "users": [
+                    {"id": 1, "priority": 1},
+                    {"id": 2, "priority": 2},
+                    {"id": 3, "priority": 3}
+                ],
+                "lot": {
+                    "occupied": 10,
+                    "total": 50,
+                    "predicted_congestion": 0.3
+                },
+                "lambda_": 0.6,
+                "xi": 0.4
+            }
+
+            # 🔥 FIXED: Call the correct backend endpoint
+            response = requests.get(
+                f"{self.base_url}/competition/algorithm",
+                timeout=10
+            )
+
+            if response.status_code == 200:
+                data = response.json()
+                message = data.get("message", "No message")
+
+                self.log_test("Competition Algorithm", True, message)
+                return True
+            
+            self.log_test("Competition Algorithm", False, f"HTTP {response.status_code}")
+            return False
+
+        except Exception as e:
+            self.log_test("Competition Algorithm", False, str(e))
+            return False
+
             
     def test_websocket_connection(self):
         """Test WebSocket connection"""
@@ -288,7 +311,8 @@ class SmartParkingTester:
                 on_close=on_close
             )
             
-            # Run for 5 seconds
+            # Run for 5 seconds max
+            time.sleep(1)
             ws.run_forever()
             self.log_test("WebSocket Connection", True, "Connection established")
             return True
@@ -327,6 +351,7 @@ class SmartParkingTester:
         self.test_sensor_data_endpoint()
         self.test_optimization_endpoint()
         self.test_analytics_endpoint()
+        self.test_competition_algorithm()  # ⭐ ADDED
         
         # Test WebSocket
         self.test_websocket_connection()

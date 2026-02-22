@@ -12,8 +12,15 @@ from routes.reservation_routes import router as reservation_router
 from routes.sensor_routes import router as sensor_router
 from routes.analytics_routes import router as analytics_router
 from routes.optimization_routes import router as optimization_router
+from routes.competition_routes import router as competition_router     # MOVE HERE
 from auth.router import router as auth_router
 from ws.manager import manager
+
+
+from routes.predict_routes import router as predict_router
+from routes.health_routes import router as health_router
+from routes.cancel_routes import router as cancel_router                # KEEP THIS LAST
+
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("smart_parking_main")
@@ -41,20 +48,26 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
 # NOW import cancel router (Safe!)
 from routes.cancel_routes import router as cancel_router
 
 # --------------------------------------------------------
 # Routers (ORDER DOES NOT MATTER, but must be after app = FastAPI)
 # --------------------------------------------------------
+app.include_router(competition_router)
 app.include_router(base_router)
+
 app.include_router(parking_router)
 app.include_router(reservation_router)
+app.include_router(predict_router)
 app.include_router(sensor_router)
 app.include_router(analytics_router)
 app.include_router(auth_router)
 app.include_router(optimization_router)
-app.include_router(cancel_router)       # <-- CORRECT POSITION
+app.include_router(cancel_router)
+   # <-- CORRECT
+app.include_router(health_router)        # <-- CORRECT
 
 # --------------------------------------------------------
 # WebSocket Handler
@@ -64,10 +77,10 @@ async def websocket_endpoint(websocket: WebSocket):
     await manager.connect(websocket)
     try:
         while True:
-            await websocket.receive_text()
+            message = await websocket.receive_text()
+            await manager.broadcast(message)
     except WebSocketDisconnect:
         manager.disconnect(websocket)
-        logger.info("🔌 WebSocket client disconnected")
 
 
 # --------------------------------------------------------

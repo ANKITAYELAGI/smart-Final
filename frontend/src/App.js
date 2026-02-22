@@ -16,41 +16,42 @@ import UserOnlyRoute from "./components/UserOnlyRoute";
 function App() {
   return (
     <AuthProvider>
-      <Router>
+      <Router
+        future={{
+          v7_startTransition: true,
+          v7_relativeSplatPath: true,
+        }}
+      >
         <div className="min-h-screen bg-gray-50">
-          {/* ✅ Toast notifications */}
+
           <Toaster
-  position="top-right"
-  toastOptions={{
-    duration: 4000,
-    style: { 
-      background: '#fff', 
-      color: '#333', 
-      borderRadius: '8px', 
-      boxShadow: '0 4px 12px rgba(0,0,0,0.1)' 
-    },
-    success: {
-      iconTheme: {
-        primary: '#4ade80',
-        secondary: '#fff',
-      },
-    },
-  }}
-  containerStyle={{
-    top: 80,
-  }}
-  reverseOrder={false}
-/>
+            position="top-right"
+            toastOptions={{
+              duration: 4000,
+              style: { 
+                background: '#fff', 
+                color: '#333', 
+                borderRadius: '8px', 
+                boxShadow: '0 4px 12px rgba(0,0,0,0.1)' 
+              },
+              success: {
+                iconTheme: {
+                  primary: '#4ade80',
+                  secondary: '#fff',
+                },
+              },
+            }}
+            containerStyle={{ top: 80 }}
+            reverseOrder={false}
+          />
 
-          
-
-          {/* ✅ Main App Routing */}
           <AppRoutes />
         </div>
       </Router>
     </AuthProvider>
   );
 }
+
 
 function AppRoutes() {
   const { user, loading } = useAuth();

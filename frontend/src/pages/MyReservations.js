@@ -39,34 +39,94 @@ export default function MyReservations() {
           My Reservation History
         </h2>
 
-        {/* ✅ Active Reservation */}
         {activeReservation ? (
-          <div className="border border-green-300 bg-green-50 rounded-lg p-4 mb-6">
-            <h3 className="font-semibold text-green-800 mb-2">
-              🟢 Active Reservation
-            </h3>
-            <p className="text-sm text-gray-800">
-              <MapPin className="inline h-4 w-4 mr-1 text-blue-600" />
-              Lot: {activeReservation.lot_name}
-            </p>
-            <p className="text-sm text-gray-600">
-              <Clock className="inline h-4 w-4 mr-1 text-yellow-500" />
-              Slot: {activeReservation.slot_id}
-            </p>
-            <p className="text-sm text-gray-600">
-              <CreditCard className="inline h-4 w-4 mr-1 text-green-600" />
-              Cost: ₹{activeReservation.cost.toFixed(2)}
-            </p>
-            <p className="text-xs text-gray-500 mt-2">
-              ID: {activeReservation.reservation_id}
-            </p>
-          </div>
-        ) : (
-          <p className="text-gray-600 italic mb-4 text-center">
-            No active reservation.
-          </p>
-        )}
+  <div className="border border-green-300 bg-green-50 rounded-lg p-4 mb-6">
+    <h3 className="font-semibold text-green-800 mb-2">
+      🟢 Active Reservation
+    </h3>
 
+    <p className="text-sm text-gray-800">
+      Lot: {activeReservation.lot_name}
+    </p>
+    <p className="text-sm text-gray-600">
+      Slot: {activeReservation.slot_id}
+    </p>
+    <p className="text-sm text-gray-600">
+      Cost: ₹{activeReservation.cost.toFixed(2)}
+    </p>
+    <p className="text-xs text-gray-500 mt-2">
+      ID: {activeReservation.reservation_id}
+    </p>
+
+    {/* 🔥 ENTRY / EXIT ACTIONS */}
+    {activeReservation.parking_status === "RESERVED" && (
+      <button
+        onClick={async () => {
+          await fetch("http://localhost:8000/parking/entry", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              reservation_id: activeReservation.reservation_id,
+            }),
+          });
+
+          const updated = {
+            ...activeReservation,
+            parking_status: "PARKED",
+            entry_time: new Date().toISOString(),
+          };
+
+          localStorage.setItem("active_reservation", JSON.stringify(updated));
+          setActiveReservation(updated);
+        }}
+        className="mt-3 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded"
+      >
+        🚗 Enter Parking
+      </button>
+    )}
+
+    {activeReservation.parking_status === "PARKED" && (
+      <button
+        onClick={async () => {
+          const res = await fetch("http://localhost:8000/parking/exit", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              reservation_id: activeReservation.reservation_id,
+            }),
+          });
+
+          const data = await res.json();
+
+          const completed = {
+            ...activeReservation,
+            parking_status: "COMPLETED",
+            exit_time: new Date().toISOString(),
+            final_amount: data.final_amount,
+            status: "completed",
+          };
+
+          const history = JSON.parse(localStorage.getItem("reservation_history")) || [];
+          localStorage.setItem(
+            "reservation_history",
+            JSON.stringify([completed, ...history])
+          );
+
+          localStorage.removeItem("active_reservation");
+          setActiveReservation(null);
+          setHistory([completed, ...history]);
+        }}
+        className="mt-3 bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded"
+      >
+        🏁 Exit Parking
+      </button>
+    )}
+  </div>
+) : (
+  <p className="text-gray-600 italic mb-4 text-center">
+    No active reservation.
+  </p>
+)}
         {/* 🕓 Reservation History */}
         <h3 className="text-lg font-semibold text-gray-800 mb-3">
           Past Reservations

@@ -1,12 +1,27 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 
-const AuthContext = createContext();
+// ✅ Initialize context with null
+const AuthContext = createContext({
+  user: null,
+  login: async () => ({ success: false }),
+  logout: () => {},
+  loading: true,
+});
 
 export const useAuth = () => {
   const context = useContext(AuthContext);
+
+  // ✅ Avoid crashing app if provider is missing (but warn)
   if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
+    console.error('useAuth must be used within an AuthProvider');
+    return {
+      user: null,
+      login: async () => ({ success: false, error: "AuthProvider not found" }),
+      logout: () => {},
+      loading: true,
+    };
   }
+
   return context;
 };
 
@@ -79,18 +94,13 @@ export const AuthProvider = ({ children }) => {
   };
 
   // -------------------------
-  // LOGOUT FUNCTION (FULL FIX)
+  // LOGOUT FUNCTION
   // -------------------------
   const logout = () => {
     setUser(null);
-
-    // Remove token
     localStorage.removeItem("token");
-
-    // Mark user intentionally logged out to prevent auto-login
     sessionStorage.setItem("logged_out", "true");
 
-    // Clear other app data
     localStorage.removeItem("reservations");
     localStorage.removeItem("reservation_history");
     localStorage.removeItem("selectedLot");
@@ -98,16 +108,10 @@ export const AuthProvider = ({ children }) => {
     localStorage.removeItem("currentLocation");
     localStorage.removeItem("dashboard_state");
 
-    // Redirect to login
     window.location.href = "/login";
   };
 
-  const value = {
-    user,
-    login,
-    logout,
-    loading,
-  };
+  const value = { user, login, logout, loading };
 
   return (
     <AuthContext.Provider value={value}>
@@ -115,3 +119,5 @@ export const AuthProvider = ({ children }) => {
     </AuthContext.Provider>
   );
 };
+
+export default AuthContext;

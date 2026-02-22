@@ -301,3 +301,17 @@ if __name__ == "__main__":
         await close_mongo()
 
     asyncio.run(main())
+
+
+# -------------------------------------------------------
+# 🔥 REQUIRED FIX: Add get_db() without removing any line
+# -------------------------------------------------------
+async def get_db():
+    """
+    FastAPI dependency for returning the global MongoDB instance.
+    This function is required because some routes import it:
+        from core.database import get_db
+    """
+    if db is None:
+        raise Exception("MongoDB is not connected yet. Call connect_to_mongo() first.")
+    return db

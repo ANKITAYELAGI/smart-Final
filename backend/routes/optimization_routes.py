@@ -222,3 +222,4 @@ async def optimize_cost(req: OptimizeRequest, db = Depends(get_db)):
         "optimal_lot": optimal_lot,
         "costs": costs
     }
+

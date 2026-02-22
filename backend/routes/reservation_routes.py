@@ -9,7 +9,6 @@ from datetime import datetime
 import json
 import logging
 import inspect
-import asyncio
 from services import cost_service  # used for fallback lot selection
 
 logger = logging.getLogger("smart_parking")
@@ -73,17 +72,14 @@ async def _select_fallback_lot(req_body: dict):
 
         lot["location"] = {
             "lat": lat if lat is not None else 12.9716,
-            "lng": lng if lng is not None else 77.5946
+            "lng": lng if lng is not None else 77.5946,
         }
         lot["occupied_slots"] = lot.get("occupied_slots", 1)
         lot["reserved_slots"] = lot.get("reserved_slots", 0)
         lot["total_slots"] = lot.get("total_slots", 10)
         lot["hourly_rate"] = lot.get("hourly_rate", 40.0)
         lot["pa_i"] = lot.get("pa_i", 0.7)
-        lot["competitive_slots"] = lot.get(
-            "competitive_slots",
-            max(0, lot.get("total_slots", 10) - (lot.get("occupied_slots", 0) + lot.get("reserved_slots", 0)))
-        )
+        lot["competitive_slots"] = lot.get("competitive_slots", max(0, lot.get("total_slots", 10) - (lot.get("occupied_slots", 0) + lot.get("reserved_slots", 0))))
 
         lots.append(lot)
 
@@ -120,6 +116,12 @@ async def _select_fallback_lot(req_body: dict):
 @router.post("/reserve", tags=["reservation"])
 @router.post("/api/reserve", tags=["reservation"])
 async def reserve_spot(body: dict = Body(...)):
+    """
+    Reservation endpoint with two-chance fairness:
+      - first_request=True => normal CRPark path (crpark_manager.process_reservation)
+      - first_request=False => apply fair_score to decide acceptance for second-chance
+    After decision: create reservation_id, broadcast payload, persist to DB, update parking_lots reserved_list, return response.
+    """
     lot_id = _extract_field(body, "lot_id", "lotId", "lot")
     first_request = _extract_field(body, "first_request", "firstRequest", default=True)
     user_id = _extract_field(body, "user_id", "userId", "user")
@@ -128,14 +130,17 @@ async def reserve_spot(body: dict = Body(...)):
         fr = first_request.lower()
         first_request = fr in ("true", "1", "yes", "y")
 
+    # If lot_id missing → fallback selection
     if not lot_id:
         lot_id = await _select_fallback_lot(body)
         if not lot_id:
             raise HTTPException(status_code=400, detail="Missing lot_id and no fallback available")
 
+    # Prepare default values
     db = database.db
     lot_data = None
 
+    # Fetch lot details for fairness calculation (if available)
     try:
         if db:
             lot_data = await db.parking_lots.find_one({"lot_id": lot_id})
@@ -157,11 +162,14 @@ async def reserve_spot(body: dict = Body(...)):
         competitive = 5
         predicted_success = 0.6
 
+    # user_wait_factor: retry (second request) gets higher weight
     user_wait_factor = 0.7 if not first_request else 0.3
 
+    # Determine reservation result
     result = None
     try:
         if not first_request:
+            # Second-chance request -> apply fairness scoring
             fair_score = calculate_fair_score(
                 availability=availability,
                 utilization=utilization,
@@ -171,16 +179,19 @@ async def reserve_spot(body: dict = Body(...)):
             )
             logger.debug("Fair score for lot %s: %s (threshold 0.55)", lot_id, fair_score)
 
+            # Threshold may be tuned. Keep 0.55 as initial threshold.
             if fair_score >= 0.55:
                 result = {"accepted": True, "Pa": predicted_success, "slot_type": "R", "Tdl": 5}
             else:
                 result = {"accepted": False, "Pa": predicted_success, "slot_type": "R", "Tdl": 5}
         else:
+            # First request -> use CRPark engine
             result = crpark_manager.process_reservation(lot_id, first_request)
     except Exception as e:
         logger.exception("Reservation decision failed: %s", e)
         raise HTTPException(status_code=500, detail="Reservation decision failed")
 
+    # Create reservation id and payload BEFORE broadcasting & DB write
     reservation_id = f"resv-{int(datetime.utcnow().timestamp() * 1000)}"
 
     payload = {
@@ -194,49 +205,72 @@ async def reserve_spot(body: dict = Body(...)):
         "timestamp": datetime.utcnow().isoformat()
     }
 
+    # WebSocket broadcast (best-effort)
     try:
         await ws_manager.broadcast(json.dumps(payload))
     except Exception as e:
         logger.warning("Websocket broadcast failed: %s", e)
 
+    # Persist reservation decision to DB
     try:
         db = database.db
-        await db["reservations"].insert_one({
-            "reservation_id": reservation_id,
-            "lot_id": lot_id,
-            "user_id": user_id,
-            "result": result,
-            "body": body,
-            "created_at": datetime.utcnow()
-        })
+        # Determine slot assignment (CRPark might have provided slot_id in result)
+        slot_number = result.get("slot_id") or body.get("slot_id") or None
+
+        # if no slot given, pick a simple fallback: next reserved slot index (1-based)
+        if slot_number is None and db:
+            lot_doc = await db["parking_lots"].find_one({"lot_id": lot_id})
+            # choose next free index: reserved_slots + 1 (simple heuristic)
+            slot_number = (lot_doc.get("reserved_slots", 0) + 1) if lot_doc else 1
+
+        reservation_doc = {
+    "reservation_id": reservation_id,
+    "lot_id": lot_id,
+    "user_id": user_id,
+    "slot_id": slot_number,
+    "result": {**(result or {}), "slot_id": slot_number},
+    "body": body,
+
+    # 🔥 Competition needs all new reservations as PENDING
+    "status": "ACTIVE" if result.get("accepted") else "PENDING",
+     
+
+      # Parking lifecycle (new for entry/exit)
+    "parking_status": "RESERVED",        # RESERVED -> PARKED -> COMPLETED
+    "entry_time": None,
+    "exit_time": None,
+    "final_amount": None,
+
+
+    # 🔥 Critical for detecting simultaneous bookings
+    "arrival_time": datetime.utcnow(),
+
+    "created_at": datetime.utcnow()
+}
+
+
+        await db["reservations"].insert_one(reservation_doc)
         logger.info(f"Inserted reservation {reservation_id} into DB")
-    except Exception as e:
-        logger.error(f"DB insert failed for reservation {reservation_id}: {e}")
 
-    # ------------------------------------------------------------------
-    #  ⭐ ADD reserved_list UPDATE (THIS FIXES UI SHOWING ONLY GREEN)
-    # ------------------------------------------------------------------
-    try:
+        # ---- Update parking lot reserved_list ----
+        # Add to reserved_list only if accepted
         if result.get("accepted"):
-            slot_number = body.get("slot_id") or result.get("slot_id")
-
-            if slot_number is None:
-                lot_doc = await db["parking_lots"].find_one({"lot_id": lot_id})
-                slot_number = (lot_doc.get("reserved_slots", 0) + 1)
-
-            await db["parking_lots"].update_one(
-                {"lot_id": lot_id},
-                {
-                    "$addToSet": {"reserved_list": slot_number},
-                    "$inc": {"reserved_slots": 1}
-                }
-            )
-            logger.info(f"Updated reserved_list for {lot_id}, slot={slot_number}")
+            try:
+                await db["parking_lots"].update_one(
+                    {"lot_id": lot_id},
+                    {
+                        "$addToSet": {"reserved_list": slot_number},
+                        "$inc": {"reserved_slots": 1}
+                    }
+                )
+                logger.info(f"Updated reserved_list for {lot_id}, added slot: {slot_number}")
+            except Exception as e:
+                logger.error(f"Failed to update reserved_list for {lot_id}: {e}")
 
     except Exception as e:
-        logger.error(f"Failed to update reserved_list: {e}")
-    # ------------------------------------------------------------------
+        logger.error(f"DB insert / lot update failed for reservation {reservation_id}: {e}")
 
+    # Return unified response
     return {
         "success": True,
         "message": "Reservation processed",
@@ -245,10 +279,11 @@ async def reserve_spot(body: dict = Body(...)):
         "success_probability": result.get("Pa"),
         "estimated_waiting_time": 5 if result.get("slot_type") == "C" else 0,
         "second_request_deadline": result.get("Tdl"),
-        "reservation_id": reservation_id
+        "reservation_id": reservation_id,
+        "slot_id": slot_number
     }
 
 
 @router.get("/api/lots", tags=["reservation"])
 async def get_crpark_lots():
-    return {"lots": crpark_manager.lots}
+    return {"lots": crpark_manager.lots} 

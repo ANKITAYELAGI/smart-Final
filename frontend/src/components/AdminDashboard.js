@@ -1,3 +1,4 @@
+// frontend/src/components/AdminDashboard.jsx
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
@@ -64,18 +65,36 @@ const AdminDashboard = () => {
       currency: "INR",
       maximumFractionDigits: 2
     }).format(value || 0);
+
   const [analytics, setAnalytics] = useState({});
   const [parkingLots, setParkingLots] = useState([]);
   const [optimizationStatus, setOptimizationStatus] = useState('idle');
-  const [systemHealth, setSystemHealth] = useState('healthy');
+
+  // keep systemHealth variable (used in UI); rename setter to _unused to silence unused-setter warning
+  const [systemHealth, _setSystemHealth] = useState('healthy');
+
   const [realTimeData, setRealTimeData] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [liveUpdates, setLiveUpdates] = useState(true);
-  const [connectionStatus, setConnectionStatus] = useState('connecting');
-  const [notifications, setNotifications] = useState([]);
-  const [alerts, setAlerts] = useState([]);
-  const [iotDevices, setIotDevices] = useState([]);
-  const [performanceMetrics, setPerformanceMetrics] = useState({
+
+  // keep liveUpdates (used in useEffect), rename setter to _setLiveUpdates since it's not used
+  const [liveUpdates, _setLiveUpdates] = useState(true);
+
+  // connectionStatus is only set (via setConnectionStatus) but the value is not read anywhere —
+  // rename the variable to _connectionStatus and keep setter name so existing calls to setConnectionStatus work
+  const [_connectionStatus, setConnectionStatus] = useState('connecting');
+
+  // notifications and alerts are only updated via setters; rename variables to _notifications/_alerts
+  const [_notifications, setNotifications] = useState([]);
+  const [_alerts, setAlerts] = useState([]);
+
+  // iotDevices variable is not read in JSX directly — keep setter name for future uses and rename variable
+  const [_iotDevices, setIotDevices] = useState([]);
+
+  const [competitionResult, setCompetitionResult] = useState(null);
+  const [competitionLoading, setCompetitionLoading] = useState(false);
+
+  // performanceMetrics value is not read in JSX; keep setter and rename variable
+  const [_performanceMetrics, setPerformanceMetrics] = useState({
     cpu: 0,
     memory: 0,
     network: 0,
@@ -87,7 +106,6 @@ const AdminDashboard = () => {
   const performanceIntervalRef = useRef(null);
 
   const API_BASE_URL = 'http://localhost:8000';
-
   useEffect(() => {
     fetchAnalytics();
     fetchParkingLots();
@@ -129,22 +147,21 @@ const AdminDashboard = () => {
   };
 
   const fetchParkingLots = async () => {
-  try {
-    const response = await axios.get(`${API_BASE_URL}/parking-lots`);
+    try {
+      const response = await axios.get(`${API_BASE_URL}/parking-lots`);
 
-    // response.data = { lots: [...] }
-    const lots = Array.isArray(response.data.lots)
-      ? response.data.lots
-      : [];
+      // response.data = { lots: [...] }
+      const lots = Array.isArray(response.data.lots)
+        ? response.data.lots
+        : [];
 
-    setParkingLots(lots);
-  } catch (error) {
-    console.error('Error fetching parking lots:', error);
-    toast.error('Failed to load parking lots');
-    setParkingLots([]); // fail-safe
-  }
-};
-
+      setParkingLots(lots);
+    } catch (error) {
+      console.error('Error fetching parking lots:', error);
+      toast.error('Failed to load parking lots');
+      setParkingLots([]); // fail-safe
+    }
+  };
 
   const fetchIotDevices = async () => {
     try {
@@ -159,7 +176,6 @@ const AdminDashboard = () => {
       console.error('Error fetching IoT devices:', error);
     }
   };
-
   const connectWebSocket = () => {
     try {
       const ws = new WebSocket('ws://localhost:8000/ws');
@@ -199,6 +215,29 @@ const AdminDashboard = () => {
     }
   };
 
+  // Updated: POST /competition-aware integration (uses real DB)
+  const runCompetitionMechanism = async () => {
+    setCompetitionLoading(true);
+    setCompetitionResult(null);
+    try {
+      // We call POST /competition-aware with no payload so server scans for simultaneous pending reservations
+      const res = await axios.post(`${API_BASE_URL}/competition-aware`, {});
+      setCompetitionResult(res.data);
+      if (res.data.status === "completed") {
+        toast.success("Competition algorithm executed (results returned).");
+      } else if (res.data.status === "no_competition") {
+        toast(res.data.message || "No simultaneous pending reservations found.");
+      } else {
+        toast.success("Competition endpoint returned: " + (res.data.message || "done"));
+      }
+    } catch (err) {
+      console.error("Competition API error:", err?.response || err);
+      toast.error("Failed to run competition algorithm");
+    } finally {
+      setCompetitionLoading(false);
+    }
+  };
+
   const handleWebSocketMessage = (data) => {
     switch (data.type) {
       case 'sensor_update':
@@ -215,6 +254,14 @@ const AdminDashboard = () => {
         break;
       case 'alert':
         addAlert(data.message, data.severity);
+        break;
+      case 'competition_update':
+        // support incoming competition updates via WS
+        setCompetitionResult({
+          winner: data.winner,
+          reassigned: data.reassigned
+        });
+        toast.success('Competition update received');
         break;
       default:
         console.log('Unknown WebSocket message type:', data.type);
@@ -237,19 +284,18 @@ const AdminDashboard = () => {
   };
 
   const updateReservationStatus = (data) => {
-  setParkingLots(prevLots =>
-    prevLots.map(lot =>
-      lot.lot_id === data.lot_id
-        ? {
-            ...lot,
-            reserved_slots: lot.reserved_slots + (data.accepted ? 1 : 0),
-            competitive_slots: Math.max(lot.competitive_slots - (data.accepted ? 1 : 0), 0)
-          }
-        : lot
-    )
-  );
-};
-
+    setParkingLots(prevLots =>
+      prevLots.map(lot =>
+        lot.lot_id === data.lot_id
+          ? {
+              ...lot,
+              reserved_slots: lot.reserved_slots + (data.accepted ? 1 : 0),
+              competitive_slots: Math.max(lot.competitive_slots - (data.accepted ? 1 : 0), 0)
+            }
+          : lot
+      )
+    );
+  };
 
   const handleOptimizationUpdate = (data) => {
     setOptimizationStatus('completed');
@@ -265,6 +311,7 @@ const AdminDashboard = () => {
       type,
       timestamp: new Date()
     };
+    // use the setter (setNotifications) — variable renamed to _notifications earlier
     setNotifications(prev => [notification, ...prev.slice(0, 9)]);
   };
 
@@ -315,30 +362,51 @@ const AdminDashboard = () => {
 
     return () => clearInterval(interval);
   };
-
-  const triggerOptimization = async () => {
-    setOptimizationStatus('running');
-    setLoading(true);
-    
-    try {
-      const response = await axios.post(`${API_BASE_URL}/optimize`);
-      
-      if (response.data.success) {
-        toast.success('Optimization completed successfully!');
-        setOptimizationStatus('completed');
-        fetchAnalytics();
-        fetchParkingLots();
-      } else {
-        throw new Error('Optimization failed');
-      }
-    } catch (error) {
-      console.error('Error triggering optimization:', error);
-      toast.error('Failed to trigger optimization');
-      setOptimizationStatus('failed');
-    } finally {
-      setLoading(false);
+const createDemoConflict = async () => {
+  try {
+    const res = await axios.post(`${API_BASE_URL}/competition/demo-conflict`);
+    if (res.data.success) {
+      toast.success("Demo conflict created!");
+    } else {
+      toast.error(res.data.message || "Failed to create demo conflict");
     }
-  };
+  } catch (err) {
+    console.error("Demo conflict error:", err?.response || err);
+    toast.error("Failed to create demo conflict");
+  }
+};
+ const triggerOptimization = async () => {
+  setOptimizationStatus('running');
+  setLoading(true);
+
+  try {
+    const payload = {
+      user_id: "admin",
+      current_location: { lat: 12.9716, lng: 77.5946 },
+      destination: { lat: 12.9716, lng: 77.5946 },
+      arrival_time: new Date().toISOString(),
+      duration: 120
+    };
+
+    const response = await axios.post(`${API_BASE_URL}/api/optimize`, payload);
+
+    if (response.data.success) {
+      toast.success('Optimization completed successfully!');
+      setOptimizationStatus('completed');
+      fetchAnalytics();
+      fetchParkingLots();
+    } else {
+      toast.error(response.data.message || 'Optimization failed');
+      setOptimizationStatus('failed');
+    }
+  } catch (error) {
+    console.error('Error triggering optimization:', error?.response || error);
+    toast.error('Failed to trigger optimization');
+    setOptimizationStatus('failed');
+  } finally {
+    setLoading(false);
+  }
+};
 
   const retrainModel = async () => {
     setLoading(true);
@@ -389,12 +457,11 @@ const AdminDashboard = () => {
     { timestamp: '12:00', utilization: 80, reservations: 18, revenue: 620 }
   ];
 
-const pieData = [
-  { name: "Available", value: sum(parkingLots, "competitive_slots"), color: "#10B981" },
-  { name: "Reserved", value: sum(parkingLots, "reserved_slots"), color: "#F59E0B" },
-  { name: "Occupied", value: sum(parkingLots, "occupied_slots"), color: "#EF4444" }
-];
-
+  const pieData = [
+    { name: "Available", value: sum(parkingLots, "competitive_slots"), color: "#10B981" },
+    { name: "Reserved", value: sum(parkingLots, "reserved_slots"), color: "#F59E0B" },
+    { name: "Occupied", value: sum(parkingLots, "occupied_slots"), color: "#EF4444" }
+  ];
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -529,9 +596,8 @@ const pieData = [
                 <div>
                   <p className="text-sm font-medium text-gray-600">Revenue Today</p>
                   <p className="text-2xl font-bold text-gray-900">
-  {formatINR(sum(parkingLots, "hourly_rate"))}
-</p>
-
+                    {formatINR(sum(parkingLots, "hourly_rate"))}
+                  </p>
                 </div>
                 <Target className="h-8 w-8 text-red-500" />
               </div>
@@ -541,7 +607,6 @@ const pieData = [
             </div>
           </div>
         </div>
-
         {/* Charts Section */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-8">
           {/* Real-time Utilization */}
@@ -695,47 +760,8 @@ const pieData = [
             </table>
           </div>
         </div>
-        {/* CRPark Lot Analytics Section */}
-      
-{/* <div className="card mt-8">
-  <h3 className="text-lg font-semibold mb-6 flex items-center">
-    <Activity className="h-5 w-5 mr-2 text-indigo-600" />
-    CRPark Lot Analytics
-  </h3>
 
-  {Object.entries(analytics).length === 0 ? (
-    <p className="text-gray-500 text-sm">Loading CRPark analytics...</p>
-  ) : (
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-      {Object.entries(analytics).map(([id, lot]) => (
-        <div
-          key={id}
-          className="border border-gray-200 rounded-lg p-4 shadow-sm bg-white hover:shadow-md transition"
-        >
-          <h4 className="text-md font-semibold text-gray-800 mb-2">
-            {lot.name || `Lot ${id}`}
-          </h4>
-          <p className="text-sm text-gray-600">
-            <strong>Reservation Acceptance (Pa):</strong> {lot.pa_i?.toFixed(3) ?? "N/A"}
-          </p>
-          <p className="text-sm text-gray-600">
-            <strong>Reserved Slot Ratio (Rs):</strong> {lot.rs_i?.toFixed(3) ?? "N/A"}
-          </p>
-          <p className="text-sm text-gray-600">
-            <strong>Second Request Deadline (Tdl):</strong> {lot.tdl || "—"} s
-          </p>
-          <p className="text-sm text-gray-600">
-            <strong>Available R-Slots:</strong> {lot.available_r ?? "—"}
-          </p>
-          <p className="text-sm text-gray-600">
-            <strong>Available C-Slots:</strong> {lot.available_c ?? "—"}
-          </p>
-        </div>
-      ))}
-    </div>
-  )}
-</div> */}
-
+       
 
         {/* Performance Metrics */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 mt-8">
@@ -755,33 +781,6 @@ const pieData = [
               </BarChart>
             </ResponsiveContainer>
           </div>
-
-          {/* Optimization Parameters
-          <div className="card">
-            <h3 className="text-lg font-semibold mb-4 flex items-center">
-              <Zap className="h-5 w-5 mr-2 text-yellow-600" />
-              Optimization Parameters
-            </h3>
-            <div className="space-y-4">
-              {utilizationData.map((lot) => (
-                <div key={lot.name} className="bg-gray-50 rounded-lg p-3">
-                  <div className="text-sm font-medium text-gray-900 mb-2">
-                    {lot.name}
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div>
-                      <span className="text-gray-600">Pa_i:</span>
-                      <span className="ml-1 font-semibold">{lot.pa_i}%</span>
-                    </div>
-                    <div>
-                      <span className="text-gray-600">Rs_i:</span>
-                      <span className="ml-1 font-semibold">{lot.rs_i}%</span>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div> */}
 
           {/* System Alerts */}
           <div className="card">
